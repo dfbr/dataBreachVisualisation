@@ -78,6 +78,9 @@ via "Run workflow"):
    `insights` slug, falling back to name+date) to find newly added breaches.
 3. Commits and pushes the updated JSON if it changed.
 4. If any new breaches were found, opens a GitHub Issue labeled `new-breach` summarizing them.
+5. If the raw data hasn't changed for 30 days, commits a date to `.github/keepalive.txt`
+   (at most once every 30 days). GitHub disables scheduled workflows in public repos after
+   60 days without repository activity, so this keeps the daily run alive through quiet spells.
 
 Notifications are handled natively through GitHub Issues rather than a separate service:
 anyone **watching** the repository (Watch → All Activity, or "Custom" → Issues) gets a

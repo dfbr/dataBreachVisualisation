@@ -79,3 +79,59 @@ jobs:
             --title "$(python -c "import json;print(len(json.load(open('/tmp/new_wells.json'))))") new data well(s) detected" \
             --body-file /tmp/issue_body.md \
             --label "new-breach"
+
+  # GitHub disables scheduled workflows in public repos after 60 days without
+  # repository activity. If the raw data has been quiet for 30 days, commit a
+  # small heartbeat file. Runs even when the fetch above fails, so an upstream
+  # outage can't also cost us the schedule.
+  keepalive:
+    needs: update
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Commit a heartbeat if the data is stale
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          DATA_FILE: docs/data_wells.json
+          HEARTBEAT_FILE: .github/keepalive.txt
+          MAX_AGE_DAYS: "30"
+        run: |
+          # Date of the last commit touching a file (empty if there is none).
+          last_commit() {
+            gh api --method GET "repos/$REPO/commits" \
+              -f sha="$BRANCH" -f path="$1" -F per_page=1 \
+              --jq '.[0].commit.committer.date // empty'
+          }
+
+          data_date=$(last_commit "$DATA_FILE")
+          beat_date=$(last_commit "$HEARTBEAT_FILE")
+          if [[ -z "$data_date" ]]; then
+            echo "::error::No commit history found for $DATA_FILE"
+            exit 1
+          fi
+
+          # ISO 8601 UTC timestamps sort chronologically as plain strings.
+          latest=$data_date
+          if [[ "$beat_date" > "$latest" ]]; then latest=$beat_date; fi
+          age=$(( ($(date -u +%s) - $(date -u -d "$latest" +%s)) / 86400 ))
+          echo "Data last changed: $data_date; last heartbeat: ${beat_date:-never}; age: $age day(s)"
+
+          if (( age < MAX_AGE_DAYS )); then
+            echo "Under $MAX_AGE_DAYS days, nothing to do."
+            exit 0
+          fi
+
+          today=$(date -u +%Y-%m-%d)
+          content=$(printf 'Last heartbeat: %s\nRaw data last changed: %s\n' "$today" "$data_date" | base64 -w0)
+          args=(-f message="Keepalive: no data changes since ${data_date%%T*}" -f content="$content" -f branch="$BRANCH")
+          # Updating an existing file requires its current blob SHA.
+          if sha=$(gh api "repos/$REPO/contents/$HEARTBEAT_FILE?ref=$BRANCH" --jq .sha 2>/dev/null); then
+            args+=(-f sha="$sha")
+          fi
+          gh api --method PUT "repos/$REPO/contents/$HEARTBEAT_FILE" "${args[@]}" --jq '"Committed heartbeat " + .commit.sha'
